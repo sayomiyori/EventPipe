@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, Request
 
 from eventpipe.platform import authorize_tenant
 from ingest_service.app.config import get_settings
+from ingest_service.app.ids import canonical_event_id
 from ingest_service.app.kafka.producer import EventKafkaProducer
 from ingest_service.app.metrics import events_ingested_total, ingest_duration_seconds
 from ingest_service.app.schemas.event import (
@@ -65,7 +66,10 @@ def _kafka_body(
 @router.post("/events", response_model=EventIngestResponse)
 async def ingest_event(body: EventIngest, producer: ProducerDep, tenant_id: TenantDep) -> EventIngestResponse:
     with ingest_duration_seconds.time():
-        event_id = producer.new_event_id()
+        event_id = canonical_event_id(
+            tenant_id=tenant_id, metadata=body.metadata, payload=body.payload,
+            fallback=producer.new_event_id(),
+        )
         await producer.publish_raw_event(
             event_type=body.event_type,
             body=_kafka_body(
@@ -90,7 +94,10 @@ async def ingest_events_batch(
     ids: list[UUID] = []
     with ingest_duration_seconds.time():
         for ev in body.events:
-            event_id = producer.new_event_id()
+            event_id = canonical_event_id(
+                tenant_id=tenant_id, metadata=ev.metadata, payload=ev.payload,
+                fallback=producer.new_event_id(),
+            )
             await producer.publish_raw_event(
                 event_type=ev.event_type,
                 body=_kafka_body(
