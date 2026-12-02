@@ -1,5 +1,6 @@
 ﻿"""Retention cleanup: dry run counts, bounded apply, fresh rows untouched."""
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -99,3 +100,24 @@ async def test_cli_defaults_to_dry_run(database, capsys):
     payload = capsys.readouterr().out
     assert '"apply": false' in payload
     assert '"expired": 1' in payload
+
+
+@pytest.mark.asyncio
+async def test_explicit_cutoff_overrides_days(database, capsys):
+    now = datetime.now(UTC)
+    await insert_rows(sync_dsn(database), now - timedelta(days=40), now)
+    cutoff = (now + timedelta(hours=1)).isoformat()
+
+    args = retention.parse_args(["--cutoff", cutoff])
+    assert args.cutoff is not None
+    assert args.days == 30
+
+    assert await retention.main(["--cutoff", cutoff]) == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["days"] is None
+    assert payload["database"]["processed_events"]["expired"] >= 1
+
+
+def test_cutoff_requires_a_timezone():
+    with pytest.raises(SystemExit):
+        retention.parse_args(["--cutoff", "2030-01-01T00:00:00"])
