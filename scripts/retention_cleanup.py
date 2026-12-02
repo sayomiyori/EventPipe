@@ -1,4 +1,4 @@
-"""Bounded retention cleanup for EventPipe storage.
+﻿"""Bounded retention cleanup for EventPipe storage.
 
 Dry run by default; nothing is deleted without --apply. Deletion is measured from
 ingestion time (`processed_at` / `failed_at`), never from `occurred_at`, and runs
@@ -21,14 +21,26 @@ import asyncpg
 TABLES = {"processed_events": "processed_at", "failed_events": "failed_at"}
 
 
+def _iso_timestamp(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("cutoff must be an ISO 8601 timestamp") from None
+    if parsed.tzinfo is None:
+        raise argparse.ArgumentTypeError("cutoff requires a timezone")
+    return parsed.astimezone(UTC)
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--days", type=int, default=30)
+    parser.add_argument("--cutoff", type=_iso_timestamp,
+                        help="explicit UTC cutoff; overrides --days")
     parser.add_argument("--batch-size", type=int, default=1000)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--s3", action="store_true", help="prune raw S3 objects by age")
     args = parser.parse_args(argv)
-    if not 1 <= args.days <= 3650:
+    if args.cutoff is None and not 1 <= args.days <= 3650:
         parser.error("days must be between 1 and 3650")
     if not 1 <= args.batch_size <= 100000:
         parser.error("batch_size must be between 1 and 100000")
@@ -114,8 +126,9 @@ async def cleanup_s3(cutoff: datetime, batch: int, apply: bool) -> dict:
 
 async def main(argv=None) -> int:
     args = parse_args(argv)
-    cutoff = datetime.now(UTC) - timedelta(days=args.days)
-    report = {"cutoff": cutoff.isoformat(), "days": args.days, "apply": args.apply,
+    cutoff = args.cutoff or datetime.now(UTC) - timedelta(days=args.days)
+    report = {"cutoff": cutoff.isoformat(), "days": None if args.cutoff else args.days,
+              "apply": args.apply,
               "database": await cleanup_database(cutoff, args.batch_size, args.apply)}
     if args.s3:
         report["s3"] = await cleanup_s3(cutoff, args.batch_size, args.apply)
